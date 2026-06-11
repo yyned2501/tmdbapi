@@ -16,9 +16,8 @@ class CacheService:
         """生成唯一的缓存键"""
         # 排除 api_key，因为它不影响响应内容且可能因请求而异
         filtered_params = {k: v for k, v in params.items() if k != "api_key"}
-        # 对参数进行排序以确保一致性
-        sorted_params = sorted(filtered_params.items())
-        param_str = json.dumps(sorted_params)
+        # 对参数进行稳定序列化，避免 dict/list 等嵌套结构因顺序不同导致缓存键不一致
+        param_str = json.dumps(filtered_params, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         raw_key = f"{endpoint}:{param_str}"
         return hashlib.sha256(raw_key.encode()).hexdigest()
 
@@ -64,8 +63,8 @@ class CacheService:
         # 如果是列表，通常是合法的配置或多项关联数据（例如 configuration/languages）
         if isinstance(data, list):
             if not data:
-                logger.warning(f"缓存前置检查失败: 接口 {endpoint} 响应数据为空列表")
-                return False
+                logger.warning(f"缓存前置检查失败: 接口 {endpoint} 响应为空列表")
+                return True
             return True
 
         if not isinstance(data, dict):
@@ -106,6 +105,18 @@ class CacheService:
                 return False
             return True
 
+        # 2.4 季度详情接口 (tv/{id}/season/{season_number})
+        if primary == "tv" and len(parts) == 4 and parts[2] == "season":
+            id_str, season_str = parts[1], parts[3]
+            if id_str.isdigit() and season_str.isdigit():
+                if "id" not in data:
+                    logger.warning(f"缓存前置检查失败: 季度详情接口 {endpoint} 响应缺少 'id' 字段")
+                    return False
+                if "episodes" not in data or not isinstance(data["episodes"], list):
+                    logger.warning(f"缓存前置检查失败: 季度详情接口 {endpoint} 响应缺少 'episodes' 字段或类型不符")
+                    return False
+                return True
+
         # 2.3 详情接口 (movie/{id}, tv/{id}, person/{id})
         if primary in ("movie", "tv", "person") and len(parts) == 2:
             id_str = parts[1]
@@ -122,17 +133,9 @@ class CacheService:
                 if primary == "tv" and not (data.get("name") or data.get("original_name")):
                     logger.warning(f"缓存前置检查失败: 剧集详情接口 {endpoint} 响应缺少 'name' 或 'original_name' 属性")
                     return False
-                return True
-
-        # 2.4 季度详情接口 (tv/{id}/season/{season_number})
-        if primary == "tv" and len(parts) == 4 and parts[2] == "season":
-            id_str, season_str = parts[1], parts[3]
-            if id_str.isdigit() and season_str.isdigit():
-                if "id" not in data:
-                    logger.warning(f"缓存前置检查失败: 季度详情接口 {endpoint} 响应缺少 'id' 字段")
-                    return False
-                if "episodes" not in data or not isinstance(data["episodes"], list):
-                    logger.warning(f"缓存前置检查失败: 季度详情接口 {endpoint} 响应缺少 'episodes' 字段或类型不符")
+                # person 详情除了 id，至少应包含姓名信息
+                if primary == "person" and not (data.get("name") or data.get("original_name")):
+                    logger.warning(f"缓存前置检查失败: 人物详情接口 {endpoint} 响应缺少 'name' 或 'original_name' 属性")
                     return False
                 return True
 
