@@ -12,6 +12,8 @@ import json
 class CacheService:
     """API 响应缓存服务"""
 
+    NEGATIVE_PLACEHOLDER = {"__negative_cache__": True}
+
     def _generate_key(self, endpoint: str, params: Dict[str, Any]) -> str:
         """生成唯一的缓存键"""
         # 排除 api_key，因为它不影响响应内容且可能因请求而异
@@ -26,6 +28,7 @@ class CacheService:
         获取缓存
         返回: (data, is_stale)
         - data: 缓存数据，如果没有或已彻底过期则为 None
+              负缓存命中时返回 NEGATIVE_PLACEHOLDER
         - is_stale: 是否已过优先缓存期（需要尝试更新）
         """
         cache_key = self._generate_key(endpoint, params)
@@ -37,18 +40,21 @@ class CacheService:
             return None, False
 
         now = datetime.now(timezone.utc)
-        
-        # 1. 检查是否彻底过期（超过 cleanup_cache_hours）
-        # 分布式安全优化：读取时检测到过期不执行被动 db.delete 以消灭并发 StaleDataError，
-        # 直接判定失效并返回 None，由系统后台定时任务安全统一回收。
+
+        # 1. 检查是否彻底过期（对正/负缓存均生效）
         if cache_item.expires_at <= now:
-            logger.info(f"缓存彻底过期 (返回失效，留待后台定时任务统一回收): {endpoint}")
+            logger.info(f"缓存彻底过期 (返回失效): {endpoint}")
             return None, False
 
-        # 2. 检查是否过了优先缓存期（超过 prefer_cache_hours）
+        # 2. 负缓存命中：TMDB 404 占位仍有效，直接放回标记
+        if cache_item.is_negative:
+            logger.info(f"负缓存命中 (跳过 TMDB 请求): {endpoint}")
+            return self.NEGATIVE_PLACEHOLDER, False
+
+        # 3. 正缓存：检查是否过了优先缓存期
         prefer_hours = config.cache.prefer_cache_hours
         is_stale = cache_item.created_at + timedelta(hours=prefer_hours) <= now
-        
+
         return cache_item.response_data, is_stale
 
     def _is_valid_response(self, endpoint: str, data: Any) -> bool:
@@ -144,6 +150,34 @@ class CacheService:
             logger.warning(f"缓存前置检查失败: 接口 {endpoint} 响应数据为空字典")
             return False
 
+        return True
+
+    async def set_negative(self, db: AsyncSession, endpoint: str, params: Dict[str, Any]) -> bool:
+        """设置负缓存（404 占位），跳过前置检查。"""
+        cache_key = self._generate_key(endpoint, params)
+        negative_ttl = float(getattr(config.cache, "negative_cache_ttl_hours", 1))
+        now = datetime.now(timezone.utc)
+        expires_at = now + timedelta(hours=negative_ttl)
+
+        stmt = pg_insert(APICache).values(
+            cache_key=cache_key,
+            response_data=self.NEGATIVE_PLACEHOLDER,
+            expires_at=expires_at,
+            created_at=now,
+            is_negative=True,
+        ).on_conflict_do_update(
+            index_elements=["cache_key"],
+            set_={
+                "response_data": self.NEGATIVE_PLACEHOLDER,
+                "expires_at": expires_at,
+                "created_at": now,
+                "is_negative": True,
+            }
+        )
+
+        await db.execute(stmt)
+        await db.commit()
+        logger.info(f"负缓存已写入: endpoint={endpoint} ttl_hours={negative_ttl}")
         return True
 
     async def set(self, db: AsyncSession, endpoint: str, params: Dict[str, Any], data: Any) -> bool:
