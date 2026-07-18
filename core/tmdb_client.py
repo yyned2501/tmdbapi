@@ -1,3 +1,4 @@
+"""底层 TMDB API 客户端。"""
 import asyncio
 from typing import Any, Dict, Optional
 
@@ -6,6 +7,8 @@ import httpx
 
 from core.config import config
 from core.logger import logger
+from core.tmdb_errors import should_recreate_client
+from utils.sanitize import sanitize_params, sanitize_repr
 
 
 class TMDBClient:
@@ -49,38 +52,7 @@ class TMDBClient:
         return self.proxy.get("https://") or self.proxy.get("http://")
 
     def _should_recreate_client(self, exc: Exception) -> bool:
-        # 支持所有 httpx 请求类异常及 anyio 关闭资源异常（涵盖连接、超时、代理、协议及资源关闭错误）
-        recoverable_types = (
-            httpx.RequestError,
-            httpx.ConnectError,
-            httpx.ConnectTimeout,
-            httpx.ReadError,
-            httpx.ReadTimeout,
-            httpx.WriteError,
-            httpx.WriteTimeout,
-            httpx.CloseError,
-            httpx.PoolTimeout,
-            httpx.RemoteProtocolError,
-            httpx.ProxyError,
-            anyio.ClosedResourceError,
-        )
-        if isinstance(exc, recoverable_types):
-            return True
-
-        if type(exc).__name__ == "ClosedResourceError":
-            return True
-
-        detail = repr(exc).lower()
-        keywords = [
-            "connection refused",
-            "connection reset",
-            "connection aborted",
-            "connection closed",
-            "broken pipe",
-            "proxy",
-            "closedresourceerror",
-        ]
-        return any(keyword in detail for keyword in keywords)
+        return should_recreate_client(exc)
 
     async def _create_client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -113,8 +85,7 @@ class TMDBClient:
                 logger.info("旧 TMDB HTTP 客户端已在请求结束后安全关闭")
             except Exception as exc:
                 logger.warning(
-                    f"在关闭旧 TMDB HTTP 客户端时发生异常: type={type(exc).__name__} detail={repr(exc)}"
-                )
+                    f"关闭旧 TMDB HTTP 客户端异常: type={type(exc).__name__} detail={sanitize_repr(exc)}")
 
     async def get_client(self) -> httpx.AsyncClient:
         """获取或创建异步 HTTP 客户端（复用连接池）。"""
@@ -150,8 +121,7 @@ class TMDBClient:
                 logger.info(f"旧 TMDB HTTP 客户端已关闭. reason={reason}")
             except Exception as exc:
                 logger.warning(
-                    f"在关闭旧 TMDB HTTP 客户端时发生异常: type={type(exc).__name__} detail={repr(exc)}"
-                )
+                    f"关闭旧 TMDB HTTP 客户端异常: type={type(exc).__name__} detail={sanitize_repr(exc)}")
 
     async def close(self):
         """关闭客户端。"""
@@ -185,7 +155,7 @@ class TMDBClient:
             append_parts = [p.strip().lower() for p in str(full_params["append_to_response"]).split(",") if p.strip()]
             if "images" in append_parts:
                 if "include_image_language" not in full_params:
-                    # 语言列表包含：英文、无语言标识(最重要的高清背景/海报)、中文、和配置的主语言
+                    # 语言列表：英文、无语言标识(高清背景/海报)、中文、和配置的主语言
                     full_params["include_image_language"] = f"en,null,zh,{self.language}"
 
         return full_params
@@ -216,7 +186,7 @@ class TMDBClient:
                 logger.info(
                     f"正在请求 TMDB: method={method} endpoint={endpoint} url={url} "
                     f"attempt={attempt + 1}/{self.max_retries + 1} proxy_enabled={bool(self.proxy)} "
-                    f"params={full_params}"
+                    f"params={sanitize_params(full_params)}"
                 )
                 response = await client.request(
                     method,
@@ -236,7 +206,7 @@ class TMDBClient:
                 if status_code == 401 and self.read_access_token:
                     logger.warning(
                         f"TMDB API 请求失败: endpoint={endpoint} status_code={status_code} "
-                        f"type={type(exc).__name__} detail={repr(exc)}"
+                        f"type={type(exc).__name__} detail={sanitize_repr(exc)}"
                     )
                     raise
 
@@ -244,12 +214,10 @@ class TMDBClient:
                     logger.warning(
                         f"TMDB API 返回可重试的 HTTP 错误，准备重试: endpoint={endpoint} "
                         f"status_code={status_code} attempt={attempt + 1}/{self.max_retries + 1} "
-                        f"proxy_enabled={bool(self.proxy)} detail={repr(exc)}"
+                        f"proxy_enabled={bool(self.proxy)} detail={sanitize_repr(exc)}"
                     )
-                    await self.reset_client(
-                        client,
-                        f"http_status_retry endpoint={endpoint} status_code={status_code} attempt={attempt + 1}",
-                    )
+                    reset_reason = f"http_status_retry endpoint={endpoint} status_code={status_code} attempt={attempt + 1}"
+                    await self.reset_client(client, reset_reason)
                     backoff_delay = 2 * (attempt + 1)
                     logger.info(f"由于 HTTP {status_code} 异常，将在 {backoff_delay} 秒后重试...")
                     await asyncio.sleep(backoff_delay)
@@ -258,7 +226,7 @@ class TMDBClient:
                 log_func = logger.warning if status_code == 404 or status_code >= 500 else logger.error
                 log_func(
                     f"TMDB API 请求失败: endpoint={endpoint} status_code={status_code} "
-                    f"type={type(exc).__name__} detail={repr(exc)}"
+                    f"type={type(exc).__name__} detail={sanitize_repr(exc)}"
                 )
                 raise
             except Exception as exc:
@@ -267,13 +235,13 @@ class TMDBClient:
                     log_func = logger.warning if is_network_err else logger.error
                     log_func(
                         f"TMDB API 请求最终失败: endpoint={endpoint} attempt={attempt + 1}/{self.max_retries + 1} "
-                        f"proxy_enabled={bool(self.proxy)} type={type(exc).__name__} detail={repr(exc)}"
+                        f"proxy_enabled={bool(self.proxy)} type={type(exc).__name__} detail={sanitize_repr(exc)}"
                     )
                     raise
 
                 logger.warning(
                     f"TMDB API 请求发生异常（准备重试）: endpoint={endpoint} attempt={attempt + 1}/{self.max_retries + 1} "
-                    f"proxy_enabled={bool(self.proxy)} type={type(exc).__name__} detail={repr(exc)}"
+                    f"proxy_enabled={bool(self.proxy)} type={type(exc).__name__} detail={sanitize_repr(exc)}"
                 )
 
                 await self.reset_client(

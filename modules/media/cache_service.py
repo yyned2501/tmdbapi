@@ -9,10 +9,21 @@ from core.logger import logger
 import hashlib
 import json
 
+class _NegativePlaceholder:
+    """不可变负缓存哨兵，用于 `is` 身份比较。"""
+    # JSON 列需要的序列化表示（仅用于数据库存储）
+    _FOR_DB = {"__negative_cache__": True}
+
+    def __repr__(self):
+        return "NEGATIVE_PLACEHOLDER"
+
+
+# 模块级常量，外部通过 `from modules.media.cache_service import NEGATIVE_PLACEHOLDER` 引用
+NEGATIVE_PLACEHOLDER = _NegativePlaceholder()
+
+
 class CacheService:
     """API 响应缓存服务"""
-
-    NEGATIVE_PLACEHOLDER = {"__negative_cache__": True}
 
     def _generate_key(self, endpoint: str, params: Dict[str, Any]) -> str:
         """生成唯一的缓存键"""
@@ -49,7 +60,7 @@ class CacheService:
         # 2. 负缓存命中：TMDB 404 占位仍有效，直接放回标记
         if cache_item.is_negative:
             logger.info(f"负缓存命中 (跳过 TMDB 请求): {endpoint}")
-            return self.NEGATIVE_PLACEHOLDER, False
+            return NEGATIVE_PLACEHOLDER, False
 
         # 3. 正缓存：检查是否过了优先缓存期
         prefer_hours = config.cache.prefer_cache_hours
@@ -161,14 +172,14 @@ class CacheService:
 
         stmt = pg_insert(APICache).values(
             cache_key=cache_key,
-            response_data=self.NEGATIVE_PLACEHOLDER,
+            response_data=NEGATIVE_PLACEHOLDER._FOR_DB,
             expires_at=expires_at,
             created_at=now,
             is_negative=True,
         ).on_conflict_do_update(
             index_elements=["cache_key"],
             set_={
-                "response_data": self.NEGATIVE_PLACEHOLDER,
+                "response_data": NEGATIVE_PLACEHOLDER._FOR_DB,
                 "expires_at": expires_at,
                 "created_at": now,
                 "is_negative": True,
