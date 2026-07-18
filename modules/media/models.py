@@ -47,6 +47,7 @@ class APICache(Base):
     response_data = Column(JSON, nullable=False)
     expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+    is_negative = Column(Boolean, default=False, index=True)  # 负缓存标记: True=404 占位
 
     def __repr__(self):
-        return f"<APICache(key='{self.cache_key}', expires='{self.expires_at}')>"
+        return f"<APICache(key='{self.cache_key}', expires='{self.expires_at}', negative={self.is_negative})>"
