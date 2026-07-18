@@ -1,12 +1,15 @@
 import asyncio
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+
+from fastapi import FastAPI, HTTPException
+from sqlalchemy import text
 
 from api.v1.media import router as media_router
 from api.v1.tmdb_proxy import router as tmdb_router
 from core import config
 from core.database import Base, engine, ensure_database_ready, async_session_factory
 from core.logger import logger
+from utils.sanitize import sanitize_repr
 
 async def cache_cleanup_loop():
     """后台循环，定期清理已过期的 API 缓存。"""
@@ -100,6 +103,26 @@ app.include_router(tmdb_router)  # 兼容 TMDB 的 /3 前缀路由
 @app.get("/")
 async def root():
     return {"message": "TMDB API 媒体元数据管理后端已就绪", "status": "ok"}
+
+
+@app.get("/health/live")
+async def health_live():
+    """存活检查：进程和事件循环正常即可。"""
+    return {"status": "ok"}
+
+
+@app.get("/health/ready")
+async def health_ready():
+    """就绪检查：数据库是否可达。"""
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+        return {"status": "ok", "db": "connected"}
+    except Exception as exc:
+        logger.warning(
+            f"就绪检查失败: type={type(exc).__name__} detail={sanitize_repr(exc)}"
+        )
+        raise HTTPException(status_code=503, detail={"status": "degraded", "db": "disconnected"})
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from api.v1.sync_helper import background_sync
 from core.database import get_session, run_with_db_recovery
 from core.logger import logger
+from core.single_flight import tmdb_single_flight
 from core.tmdb_client import tmdb_client
 from modules.media.cache_service import NEGATIVE_PLACEHOLDER, cache_service
 from utils.sanitize import sanitize_params, sanitize_repr
@@ -184,23 +185,28 @@ async def _proxy_request(
         else:
             logger.info(f"缓存未命中，请求 TMDB: endpoint={endpoint}")
 
-        data = await _fetch_tmdb_data(
-            endpoint,
-            params,
-            headers,
-            request_query_params,
-            auth_header,
-        )
+        # 同一 key 的并发请求合并为一次 TMDB 调用（防止缓存击穿）
+        sf_key = cache_service._generate_key(endpoint, params)
 
-        try:
-            await _save_cache(db, endpoint, params, data)
-        except Exception as exc:
-            logger.warning(
-                f"写入缓存失败，本次请求继续返回 TMDB 数据: endpoint={endpoint} "
-                f"type={type(exc).__name__} detail={sanitize_repr(exc)}"
+        async def _fetch_and_cache() -> Dict[str, Any]:
+            data = await _fetch_tmdb_data(
+                endpoint,
+                params,
+                headers,
+                request_query_params,
+                auth_header,
             )
+            try:
+                await _save_cache(db, endpoint, params, data)
+            except Exception as exc:
+                logger.warning(
+                    f"写入缓存失败，本次请求继续返回 TMDB 数据: endpoint={endpoint} "
+                    f"type={type(exc).__name__} detail={sanitize_repr(exc)}"
+                )
+            background_tasks.add_task(background_sync, data, endpoint)
+            return data
 
-        background_tasks.add_task(background_sync, data, endpoint)
+        data = await tmdb_single_flight.execute(sf_key, _fetch_and_cache)
         return data
 
     except Exception as exc:
