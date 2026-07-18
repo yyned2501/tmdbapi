@@ -31,6 +31,12 @@
 4. **异步同步**: 请求成功后，异步触发 `media_service` 将结果持久化到 `media` 表。
 5. 返回数据给用户。
 
+## 4.1 负缓存 (Negative Cache)
+- 当 TMDB 返回 `404 Not Found` 时，系统会写入一条标记为 `is_negative=true` 的缓存记录，并设置独立的 TTL（`negative_cache_ttl_hours`，默认 1 小时）。
+- 负缓存生效期间（TTL 内），系统直接返回 `HTTPException(404)`，**不会发起实际的 TMDB 请求**。
+- 负缓存过期后，重新允许请求 TMDB 获取最新数据。
+- **目的**: 避免对已消失的媒体资源反复发起请求，减少 TMDB API 配额浪费和日志噪音。
+
 ## 5. 连接自愈与恢复策略
 ### 5.1 数据库自愈
 - `core/database.py` 统一管理异步引擎、连接池和会话工厂。
