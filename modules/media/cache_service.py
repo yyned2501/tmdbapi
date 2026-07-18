@@ -200,13 +200,15 @@ class CacheService:
             cache_key=cache_key,
             response_data=data,
             expires_at=expires_at,
-            created_at=now
+            created_at=now,
+            is_negative=False,
         ).on_conflict_do_update(
             index_elements=['cache_key'],
             set_={
                 'response_data': data,
                 'expires_at': expires_at,
-                'created_at': now
+                'created_at': now,
+                'is_negative': False,
             }
         )
         
@@ -216,4 +218,4 @@ class CacheService:
 
 cache_service = CacheService()
 
-__all__ = ["cache_service"]
+__all__ = ["cache_service", "NEGATIVE_PLACEHOLDER"]

@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.database import async_session_factory, get_session, run_with_db_recovery
 from core.logger import logger
 from core.tmdb_client import tmdb_client
-from modules.media.cache_service import cache_service
+from modules.media.cache_service import NEGATIVE_PLACEHOLDER, cache_service
 from modules.media.service import media_service
 from modules.scrapers.base import ScraperMediaResult
 
@@ -109,6 +109,17 @@ async def _save_cache(
     )
 
 
+async def _save_negative_cache(
+    db: AsyncSession,
+    endpoint: str,
+    params: Dict[str, Any],
+) -> None:
+    await run_with_db_recovery(
+        lambda: cache_service.set_negative(db, endpoint, params),
+        context=f"negative_cache_set:{endpoint}",
+    )
+
+
 async def _fetch_tmdb_data(
     endpoint: str,
     params: Dict[str, Any],
@@ -154,6 +165,10 @@ async def _proxy_request(
             f"type={type(exc).__name__} detail={repr(exc)}"
         )
 
+    # 负缓存命中：直接返回 404，跳过 TMDB 请求
+    if cached_data is NEGATIVE_PLACEHOLDER:
+        raise HTTPException(status_code=404, detail="Not Found (negative cache)")
+
     if cached_data and not is_stale:
         logger.info(f"命中新鲜缓存: endpoint={endpoint}")
         return cached_data
@@ -198,6 +213,17 @@ async def _proxy_request(
                 f"TMDB API 请求失败: endpoint={endpoint} status_code={status_code} "
                 f"type={type(exc).__name__} detail={repr(exc)}"
             )
+
+            # 404 写负缓存，避免后续重复请求
+            if status_code == 404:
+                try:
+                    await _save_negative_cache(db, endpoint, params)
+                except Exception as neg_exc:
+                    logger.warning(
+                        f"写入负缓存失败: endpoint={endpoint} "
+                        f"type={type(neg_exc).__name__} detail={repr(neg_exc)}"
+                    )
+
             raise HTTPException(
                 status_code=status_code,
                 detail=f"TMDB API error: {exc.response.text}",
