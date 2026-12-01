@@ -1,10 +1,13 @@
-"""JAV 番号 → 整数 tmdb_id 的前缀分块分配与反查（幂等）。
+"""JAV 番号 → 整数 tmdb_id 的纯函数分配与反查（spec §3.2 v5，幂等）。
 
-规则（spec §3.2）：
-- 号段从 `id_segment_start`（默认 1e8）起，每个前缀一块 `id_segment_size`（默认 1e6）
-- 段内按 `next_seq` 单调自增，`tmdb_id = base + seq`
-- 首次命中才写 `jav_number`，`ON CONFLICT DO NOTHING` 后重查，保证同一番号永远同一 id
-- 段满时自动扩段并打 WARN
+规则：
+- `id = int(f"{block}{digits.zfill(6)}")`，`block` 是前缀的 3 位块号（`100` 起自增）
+- `digits` 是番号里所有数字字符拼接；不足 6 位左补零，超过 6 位原样保留（不截断）
+- id 只由 `(块号, 数字)` 决定，**没有自增序号**：同一番号重复调用必然同一 id
+- `jav_number` 只做记录 + 反查（`tmdb_id` 普通索引、可非唯一），
+  写入用 `INSERT ... ON CONFLICT DO NOTHING`（无竞争）
+- 不同写法（`ABP-447` / `ABP-0447`）会算出同一个 id，故 `tmdb_id` **不能唯一**；
+  反查取最早写入的那一行
 """
 from __future__ import annotations
 
@@ -22,6 +25,13 @@ from modules.scrapers.jav import settings as jav_settings_mod
 
 _MAX_RETRY = 5
 _PREFIX_RE = re.compile(r"^[A-Z0-9]+")
+_ASCII_DIGITS = "0123456789"
+
+# 块号起点与块宽：`base` 仍是「号段起点」= block * BLOCK_WIDTH（历史列，保留兼容）
+BLOCK_START = 100
+BLOCK_WIDTH = 1_000_000
+# 数字部分左补零位数；超过该位数不补不截（spec §3.2）
+DIGIT_WIDTH = 6
 
 
 def segment_start() -> int:
@@ -30,7 +40,7 @@ def segment_start() -> int:
 
 
 def segment_size() -> int:
-    """单前缀块大小（测试可替换）。"""
+    """单前缀块宽（历史配置项，id 分配已不依赖它）。"""
     return int(jav_settings_mod.jav_settings().id_segment_size)
 
 
@@ -42,6 +52,19 @@ def prefix_of(number: str) -> str:
     return (number or "").strip().upper()[:8] or "UNKNOWN"
 
 
+def digits_of(number: str) -> str:
+    """拼接番号里的所有数字字符：`259LUXU-1872`→`2591872`。
+
+    只认 ASCII 数字，避免全角数字等 unicode 变体带来的歧义。
+    """
+    return "".join(ch for ch in (number or "") if ch in _ASCII_DIGITS)
+
+
+def make_id(block: int, digits: str) -> int:
+    """`id = int(f"{block}{digits.zfill(6)}")` —— 一行覆盖 6 位内与超长两种分支。"""
+    return int(f"{block}{digits.zfill(DIGIT_WIDTH)}")
+
+
 async def get_by_number(db: AsyncSession, number: str) -> Optional[JavNumber]:
     """按番号反查映射。"""
     stmt = select(JavNumber).where(JavNumber.number == number)
@@ -49,87 +72,50 @@ async def get_by_number(db: AsyncSession, number: str) -> Optional[JavNumber]:
 
 
 async def get_by_tmdb_id(db: AsyncSession, tmdb_id: int) -> Optional[JavNumber]:
-    """按分配给 SA 的整数 id 反查映射（走 idx_jav_number_tmdb_id）。"""
-    stmt = select(JavNumber).where(JavNumber.tmdb_id == int(tmdb_id))
-    return (await db.execute(stmt)).scalar_one_or_none()
+    """按分配给 SA 的整数 id 反查映射（走 idx_jav_number_tmdb_id）。
 
-
-async def _next_free_base(db: AsyncSession) -> int:
-    """取全局下一个空闲号段起点（单调递增，由唯一约束兜底）。
-
-    块 `base` 占用 id `(base, base+size]`，所以下一块起点是 `base+size`；
-    再与已分配最大 id 取大，防止改小 `id_segment_size` 后回退重叠。
+    同一 id 可能对应多种写法（`ABP-447` / `ABP-0447`），取最早写入的一行。
     """
-    current = (await db.execute(select(func.max(JavPrefix.base)))).scalar()
-    size = segment_size()
-    base = segment_start() if current is None else int(current) + size
+    stmt = (
+        select(JavNumber)
+        .where(JavNumber.tmdb_id == int(tmdb_id))
+        .order_by(JavNumber.created_at, JavNumber.number)
+        .limit(1)
+    )
+    return (await db.execute(stmt)).scalars().first()
 
-    max_id = (await db.execute(select(func.max(JavNumber.tmdb_id)))).scalar()
-    if max_id is not None and int(max_id) > base:
-        base = int(max_id) + 1
-    return base
 
+async def get_block(db: AsyncSession, prefix: str) -> int:
+    """取前缀的块号；首次出现时自增分配（`106`、`107`…），并发安全。
 
-async def _reserve_seq(db: AsyncSession, prefix: str) -> Tuple[int, int]:
-    """为前缀预留一个段内序号，返回 (base, seq)。"""
+    块号由 `jav_prefix.block` 唯一约束兜底：两个新前缀同时插入时，
+    落败的一方拿到 `rowcount == 0` 后重算，不会共用同一个块号。
+    """
     for _ in range(_MAX_RETRY):
         row = (
             await db.execute(select(JavPrefix).where(JavPrefix.prefix == prefix))
         ).scalar_one_or_none()
+        if row is not None:
+            return int(row.block)
 
-        if row is None:
-            base = await _next_free_base(db)
-            stmt = (
-                pg_insert(JavPrefix)
-                .values(prefix=prefix, base=base, next_seq=2)  # seq 1 本次即消耗
-                .on_conflict_do_nothing(index_elements=["prefix"])
-            )
-            try:
-                result = await db.execute(stmt)
-                await db.commit()
-            except IntegrityError:
-                await db.rollback()
-                continue
-            if result.rowcount:
-                logger.info(f"JAV 号段已注册: prefix={prefix} base={base}")
-                return base, 1
-            continue
-
-        current_base = int(row.base)
-        current_seq = int(row.next_seq)
-
-        if current_seq > segment_size():
-            new_base = await _next_free_base(db)
-            stmt = (
-                update(JavPrefix)
-                .where(JavPrefix.prefix == prefix, JavPrefix.base == current_base)
-                .values(base=new_base, next_seq=2)
-            )
-            try:
-                result = await db.execute(stmt)
-                await db.commit()
-            except IntegrityError:
-                await db.rollback()
-                continue
-            if result.rowcount:
-                logger.warning(
-                    f"JAV 号段已用满，自动扩段: prefix={prefix} "
-                    f"old_base={current_base} new_base={new_base} segment_size={segment_size()}"
-                )
-                return new_base, 1
-            continue
-
+        current = (await db.execute(select(func.max(JavPrefix.block)))).scalar()
+        block = BLOCK_START if current is None else int(current) + 1
         stmt = (
-            update(JavPrefix)
-            .where(JavPrefix.prefix == prefix, JavPrefix.next_seq == current_seq)
-            .values(next_seq=current_seq + 1)
+            pg_insert(JavPrefix)
+            .values(prefix=prefix, block=block, base=block * BLOCK_WIDTH)
+            .on_conflict_do_nothing()
         )
-        result = await db.execute(stmt)
-        await db.commit()
+        try:
+            result = await db.execute(stmt)
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            continue
         if result.rowcount:
-            return current_base, current_seq
+            logger.info(f"JAV 块号已分配: prefix={prefix} block={block}")
+            return block
 
-    raise RuntimeError(f"JAV 号段分配失败（重试超限）: prefix={prefix}")
+    raise RuntimeError(f"JAV 块号分配失败（重试超限）: prefix={prefix}")
 
 
 async def _backfill(db: AsyncSession, row: JavNumber, provider, provider_id, cover_url) -> None:
@@ -155,26 +141,27 @@ async def allocate(
     provider_id: Optional[str] = None,
     cover_url: Optional[str] = None,
 ) -> int:
-    """为番号分配（或取回）整数 id，幂等。"""
-    for _ in range(_MAX_RETRY):
-        existing = await get_by_number(db, number)
-        if existing is not None:
-            await _backfill(db, existing, provider, provider_id, cover_url)
-            return int(existing.tmdb_id)
+    """为番号分配（或取回）整数 id，幂等。
 
-        base, seq = await _reserve_seq(db, prefix_of(number))
-        tmdb_id = base + seq
-        stmt = (
-            pg_insert(JavNumber)
-            .values(
-                number=number,
-                tmdb_id=tmdb_id,
-                provider=provider,
-                provider_id=provider_id,
-                cover_url=cover_url,
-            )
-            .on_conflict_do_nothing(index_elements=["number"])
+    id 是 `(块号, 数字)` 的纯函数，所以**不需要先查表再自增**；
+    `jav_number` 只是记录与反查用，撞号由 `ON CONFLICT DO NOTHING` 吞掉。
+    """
+    prefix = prefix_of(number)
+    block = await get_block(db, prefix)
+    tmdb_id = make_id(block, digits_of(number))
+
+    stmt = (
+        pg_insert(JavNumber)
+        .values(
+            number=number,
+            tmdb_id=tmdb_id,
+            provider=provider,
+            provider_id=provider_id,
+            cover_url=cover_url,
         )
+        .on_conflict_do_nothing(index_elements=["number"])
+    )
+    for _ in range(_MAX_RETRY):
         try:
             result = await db.execute(stmt)
             await db.commit()
@@ -183,17 +170,28 @@ async def allocate(
             continue
         if result.rowcount:
             logger.info(
-                f"JAV 映射已分配: number={number} tmdb_id={tmdb_id} provider={provider}"
+                f"JAV 映射已分配: number={number} tmdb_id={tmdb_id} "
+                f"prefix={prefix} block={block} provider={provider}"
             )
-            return tmdb_id
+        break
 
-    raise RuntimeError(f"JAV 映射分配失败（重试超限）: number={number}")
+    row = await get_by_number(db, number)
+    if row is None:
+        raise RuntimeError(f"JAV 映射写入后仍查不到: number={number}")
+    await _backfill(db, row, provider, provider_id, cover_url)
+    return int(row.tmdb_id)
 
 
 __all__ = [
+    "BLOCK_START",
+    "BLOCK_WIDTH",
+    "DIGIT_WIDTH",
     "allocate",
+    "digits_of",
+    "get_block",
     "get_by_number",
     "get_by_tmdb_id",
+    "make_id",
     "prefix_of",
     "segment_size",
     "segment_start",
