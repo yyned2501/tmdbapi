@@ -73,3 +73,51 @@
 1. 在 `modules/scrapers/mdc.py` 中实现 `search` 和 `get_detail` 方法。
 2. 在 `modules/scrapers/__init__.py` 的 `SCRAPERS` 字典中注册。
 3. 业务逻辑和 API 路由将自动支持 `scraper=mdc` 参数。
+
+## 8. JAV 番号接入（`modules/scrapers/jav/` + `modules/jav/`）
+
+番号作品在官方 TMDB 里要么查不到、要么被错误归档成普通电影，因此 `/3` 入口增加一处
+**番号形态前置分流**；分流失败一律回退官方 TMDB，③ 分支逻辑不变。
+
+### 8.1 引用拓扑
+
+```
+api/v1/tmdb_proxy.py:_proxy_request
+  └─ _try_jav_result(endpoint, request, db)        ← 唯一侵入点
+       ├─ search/movie | search/multi  → modules.scrapers.jav.service.search
+       └─ movie/{id}                   → modules.scrapers.jav.service.detail
+            ├─ modules.scrapers.jav.number      (纯函数：形态判定/归一化/候选/命中)
+            ├─ modules.media.cache_service      (复用：正缓存 + 负缓存)
+            ├─ core.single_flight               (复用：tmdb_single_flight)
+            ├─ modules.scrapers.jav.id_map      → modules/jav/models.py (jav_prefix/jav_number)
+            ├─ modules.scrapers.jav.metatube_client → metatube-server:20001
+            └─ modules.scrapers.jav.payload     (metatube → TMDB schema)
+
+api/v1/jav_proxy.py: /t/p/{size}/jav/{id}/{poster|backdrop}.jpg
+  └─ id_map.get_by_tmdb_id → metatube_client.stream_image（流式转发，不 302）
+```
+
+### 8.2 决策顺序
+
+```
+① 番号形态判定（本地正则，非番号 → 直接 ③，零开销）
+   └─ 番号 → ② metatube（超时 search_timeout_seconds）
+              ├─ 命中 → JAV 结果
+              └─ 未命中/超时/5xx → ③ 官方 TMDB
+```
+
+- 番号形态的 query **不得**被 TMDB 负缓存直接拦成 404：JAV 分支先于 TMDB 缓存判断执行。
+- metatube 网络故障不写 JAV 负缓存，只有「明确查不到」才写（`jav:neg`）。
+- `[jav] enabled=false` 时该分支第一步返回 `None`，全链路与未接入时一致。
+
+### 8.3 id 分配
+
+SA 的 `moviecache` / `tvcache` 是单列主键（rowid 别名），只接受整数，番号不能直接当 id。
+`jav_prefix` / `jav_number` 两张表把番号映射到从 `id_segment_start`（默认 1e8）起、
+每前缀一块 `id_segment_size`（默认 1e6）的整数号段，`SSIS-001 → 100000001`。
+
+### 8.4 配置与文档
+
+- 配置：`config/default.toml` 的 `[jav]` 段（同步 `config/config.example.toml`）
+- 模块文档：`docs/jav_module.md`
+- 建表脚本（幂等，可选，启动时 `create_all` 亦会建）：`scripts/create_jav_tables.py`

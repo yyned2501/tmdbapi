@@ -31,3 +31,13 @@ https = "http://127.0.0.1:7890"
 prefer_cache_hours = 24    # 优先使用缓存的时间（小时）
 cleanup_cache_hours = 168  # 缓存彻底过期并可被清理的时间（小时）
 negative_cache_ttl_hours = 1  # 负缓存(404 响应)的有效期（小时）
+
+# JAV 番号接入（数据源：本地 metatube-server，不写爬虫）
+[jav]
+enabled = true
+metatube_base = "http://192.168.31.10:20001"
+search_timeout_seconds = 25      # FANZA 回源常 20s+，不能更短
+detail_timeout_seconds = 30
+image_timeout_seconds = 30
+id_segment_start = 100000000     # 号段起点（与 TMDB 现役 id 永久隔离）
+id_segment_size = 1000000        # 每个前缀的号段大小
