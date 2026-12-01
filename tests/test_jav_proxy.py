@@ -433,6 +433,40 @@ class TestMovieDetail:
         assert harness.id_map.lookups == []
         assert harness.tmdb_calls == ["movie/1650345"]
 
+    def test_detail_includes_alternative_titles_and_translations(self, client, harness) -> None:
+        """SA 在 search 路径下靠这两个 append 字段做别名比对，缺了会判识别失败。"""
+        harness.meta.detail = SSIS_DETAIL
+        harness.id_map.rows["SSIS-001"] = SimpleNamespace(
+            number="SSIS-001",
+            tmdb_id=JAV_TMDB_ID,
+            provider="FANZA",
+            provider_id="ssis00001",
+            cover_url="https://example.com/cover.jpg",
+        )
+
+        body = client.get(
+            f"/3/movie/{JAV_TMDB_ID}",
+            params={
+                "append_to_response": "images,credits,alternative_titles,translations,external_ids",
+                "language": "zh",
+            },
+        ).json()
+
+        alternative_titles = body["alternative_titles"]
+        assert alternative_titles["id"] == JAV_TMDB_ID
+        assert alternative_titles["titles"], "titles 不能为空"
+        assert {"iso_3166_1": "US", "title": "SSIS-001", "type": ""} in alternative_titles["titles"]
+
+        translations = body["translations"]
+        assert translations["id"] == JAV_TMDB_ID
+        assert translations["translations"], "translations 不能为空"
+        ja = translations["translations"][0]
+        assert ja["iso_3166_1"] == "JP"
+        assert ja["iso_639_1"] == "ja"
+        assert ja["data"]["title"] == SSIS_DETAIL["title"]
+        assert ja["data"]["overview"] == SSIS_DETAIL["summary"]
+        assert ja["data"]["runtime"] == 147
+
     def test_unknown_large_id_falls_back_to_tmdb_404(self, client, harness) -> None:
         response = client.get("/3/movie/199999999")
 

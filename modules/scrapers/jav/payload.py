@@ -141,6 +141,33 @@ def build_movie_detail(tmdb_id: int, number: str, item: Dict[str, Any]) -> Dict[
             "backdrops": [],
         },
         "external_ids": {"imdb_id": None},
+        # SA 在 search 路径下用别名/翻译做番号比对，取不到就判「未匹配到 TMDB 媒体信息」。
+        # 结构必须与 TMDB 官方 append 响应一致（键名 + 嵌套层级都不能变）。
+        "alternative_titles": {
+            "id": tmdb_id,
+            "titles": [
+                {"iso_3166_1": "JP", "title": original or number, "type": ""},
+                {"iso_3166_1": "US", "title": number, "type": ""},
+            ],
+        },
+        "translations": {
+            "id": tmdb_id,
+            "translations": [
+                {
+                    "iso_3166_1": "JP",
+                    "iso_639_1": "ja",
+                    "name": "日本語",
+                    "english_name": "Japanese",
+                    "data": {
+                        "homepage": "",
+                        "overview": str(item.get("summary") or ""),
+                        "runtime": runtime_value,
+                        "tagline": "",
+                        "title": original or number,
+                    },
+                }
+            ],
+        },
     }
 
 
