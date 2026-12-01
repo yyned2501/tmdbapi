@@ -19,7 +19,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from api.v1 import jav_proxy, tmdb_proxy
+from api.v1 import image_proxy, jav_proxy, tmdb_proxy
 from api.v1.jav_proxy import router as jav_image_router
 from api.v1.tmdb_proxy import router as tmdb_router
 from core.database import get_session
@@ -490,9 +490,20 @@ class TestImageRoute:
         assert response.headers["content-type"] == "image/jpeg"
         assert response.headers["cache-control"] == "public, max-age=604800"
 
-    def test_non_jav_path_404(self, client, harness) -> None:
+    def test_non_jav_path_forwarded_to_tmdb_not_metatube(self, client, harness, monkeypatch) -> None:
+        """非 `jav/` 路径不进 metatube，改走 image.tmdb.org 兜底转发（详见 test_tmdb_image_proxy.py）。"""
+        calls: List[str] = []
+
+        @asynccontextmanager
+        async def fake_stream(url: str):
+            calls.append(url)
+            yield FakeUpstream(status_code=404)
+
+        monkeypatch.setattr(image_proxy, "tmdb_image_client", SimpleNamespace(stream=fake_stream))
         response = client.get("/t/p/original/abc123.jpg")
+
         assert response.status_code == 404
+        assert calls == ["https://image.tmdb.org/t/p/original/abc123.jpg"]
         assert harness.meta.image_calls == []
 
     def test_unknown_id_404(self, client, harness) -> None:

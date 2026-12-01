@@ -93,6 +93,10 @@ async def lifespan(app: FastAPI):
     await metatube_client.close()
     logger.info("MetaTube Client 已关闭")
 
+    from core.tmdb_image_client import tmdb_image_client
+    await tmdb_image_client.close()
+    logger.info("TMDB 图片转发 Client 已关闭")
+
 
 app = FastAPI(
     title="TMDB API 媒体元数据管理后端",

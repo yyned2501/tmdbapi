@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.v1.image_proxy import serve_tmdb_image
 from core.database import get_session, run_with_db_recovery
 from core.logger import logger
 from modules.scrapers.jav import id_map
@@ -45,6 +46,10 @@ async def serve_jav_image(
     db: AsyncSession = Depends(get_session),
 ) -> Any:
     """按整数 id 反查映射并用流式响应转发 metatube 图片。"""
+    # 非 `jav/` 命名空间 → 普通 TMDB 图片兜底转发（SA 切 image_domain 后正常海报靠它）
+    if not (path or "").strip("/").startswith("jav/"):
+        return await serve_tmdb_image(size, path, request)
+
     if not jav_settings_mod.jav_settings().enabled:
         raise HTTPException(status_code=404)
 

@@ -71,6 +71,7 @@
 此外：
 - `GET /3/search/multi`: 走兜底路由；番号形态的 `query` 与 `search/movie` 同样接入 JAV 分支。
 - `GET /t/p/{size}/jav/{id}/{poster|backdrop}.jpg`: JAV 图片流式代理（见 §8）。
+- `GET /t/p/{size}/{file_path}`: 普通 TMDB 图片兜底代理（非 `jav/` 前缀）→ `https://image.tmdb.org/t/p/{size}/{file_path}`，见 §8.5。
 
 ## 7. 扩展 MDC 刮削器
 若要添加 MDC 刮削能力：
@@ -97,8 +98,10 @@ api/v1/tmdb_proxy.py:_proxy_request
             ├─ modules.scrapers.jav.metatube_client → metatube-server:20001
             └─ modules.scrapers.jav.payload     (metatube → TMDB schema)
 
-api/v1/jav_proxy.py: /t/p/{size}/jav/{id}/{poster|backdrop}.jpg
-  └─ id_map.get_by_tmdb_id → metatube_client.stream_image（流式转发，不 302）
+api/v1/jav_proxy.py: /t/p/{size}/{path}
+  ├─ 非 jav/ 前缀 → api/v1/image_proxy.serve_tmdb_image
+  │    └─ core/tmdb_image_client（白名单校验 + 流式转发 image.tmdb.org，出口走 [proxy]）
+  └─ jav/ 前缀 → id_map.get_by_tmdb_id → metatube_client.stream_image（流式转发，不 302）
 ```
 
 ### 8.2 决策顺序
@@ -125,3 +128,28 @@ SA 的 `moviecache` / `tvcache` 是单列主键（rowid 别名），只接受整
 - 配置：`config/default.toml` 的 `[jav]` 段（同步 `config/config.example.toml`）
 - 模块文档：`docs/jav_module.md`
 - 建表脚本（幂等，可选，启动时 `create_all` 亦会建）：`scripts/create_jav_tables.py`
+
+### 8.5 普通 TMDB 图片兜底转发（`api/v1/image_proxy.py` + `core/tmdb_image_client.py`）
+
+SA 的 `tmdb_image_domain` 一旦指向本服务，同一路由下既有 JAV 海报（`jav/...`）也有普通
+TMDB 海报（`yTapYDvTQgxKUdilCYXRrGfpofj.jpg`），后者必须原样转发，否则正常影视海报全 404。
+
+```
+GET /t/p/{size}/{file_path}
+  ├─ file_path 以 jav/ 开头 → 8.1 的 metatube 分支（逻辑不变）
+  └─ 其余 → image_proxy.serve_tmdb_image → core/tmdb_image_client.stream
+             → https://image.tmdb.org/t/p/{size}/{file_path}
+```
+
+安全边界（这是「不做成开放代理」的硬约束）：
+
+- `size` 白名单：`w45 w92 w154 w185 w300 w342 w500 w780 w1280 h632 original`，其余 404
+- `file_path` 必须匹配 `^[A-Za-z0-9_\-/]+\.[A-Za-z]{2,5}$`，且显式拒绝 `..`、`//`、`\`、
+  `:`、`@`、`?`、`#`、`%`、以 `/` 开头、以 `http` 开头、超长
+- host 写死 `image.tmdb.org`，客户端只接受「已拼好的 URL」并二次校验 host，用户输入不可能成为 host
+- 上游非 `image/*` 的 `Content-Type` 一律拒绝（404），防止被当通用下载器
+- 不透传任何客户端 header（含 `Authorization`）
+- 超时：连接 10s / 读 30s；不可达或上游 5xx → 502 并记 warning；上游 404 → 404
+- 不读写 `api_cache`：图片走流式转发，任何结果都不进 JAV 的 `jav:neg` 键空间
+- 出口走 `config.toml` 的 `[proxy]`（与 TMDB API 同源）；内网 metatube 图片走
+  `metatube_client`，两套客户端互不共用，内网请求不会走外网代理

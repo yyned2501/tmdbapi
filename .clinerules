@@ -105,6 +105,7 @@ rg -n "def <你要写的函数名>" --glob '!tests/**'                          
 | DB session | `core/database.py:get_session` | 自建引擎 |
 | 日志 | `core/logger.py:setup_logger` | print |
 | metatube 调用 | `modules/scrapers/jav/metatube_client.py` | 裸 httpx 请求 20001 |
+| TMDB 官方图片转发 | `core/tmdb_image_client.py` | 裸 httpx 请求 image.tmdb.org |
 | JAV 番号判定/归一化 | `modules/scrapers/jav/number.py` | 各处另写正则 |
 | JAV 番号→整数 id | `modules/scrapers/jav/id_map.py` | 拼字符串当 id |
 | JAV 编排（缓存/单飞） | `modules/scrapers/jav/service.py` | 另写单飞/缓存 |

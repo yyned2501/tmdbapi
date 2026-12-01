@@ -78,3 +78,40 @@
 
 #### ⑥ `GET /3/{path:path}`
 *   **用途**: 兜底转发端点，代理并支持以上未显式列出的所有其他官方 API 请求。
+
+---
+
+## 4. 图片路由 (`api.v1.jav_proxy` + `api.v1.image_proxy`)
+
+SA（Symedia）的 `tmdb_image_domain` 指向本服务后，图片请求全部落到同一路由
+`GET|HEAD /t/p/{size}/{file_path}`，由 `api/v1/jav_proxy.serve_jav_image` 按前缀分流：
+
+| `file_path` | 分支 | 上游 |
+|---|---|---|
+| 以 `jav/` 开头 | `api/v1/jav_proxy`（JAV 海报，见 `docs/jav_module.md`） | metatube-server |
+| 其余 | `api/v1/image_proxy.serve_tmdb_image` | `https://image.tmdb.org/t/p/{size}/{file_path}` |
+
+### `serve_tmdb_image(size: str, file_path: str, request: Request) -> Response`
+
+*   **用途**: 校验后流式转发普通 TMDB 图片（不整块读内存），保留上游 `Content-Type` /
+    `Content-Length`，支持 `HEAD`。
+*   **输入**:
+    - `size` (`str`, 必填): 尺寸段，必须在白名单
+      `w45 w92 w154 w185 w300 w342 w500 w780 w1280 h632 original` 内。
+    - `file_path` (`str`, 必填): 必须匹配 `^[A-Za-z0-9_\-/]+\.[A-Za-z]{2,5}$`，且不含
+      `..`、`//`、`\`、`:`、`@`、`?`、`#`、`%`，不以 `/` 或 `http` 开头。
+    - `request` (`Request`): 仅用于区分 `HEAD`；客户端 header 一律不透传上游。
+*   **返回**: `StreamingResponse`（`HEAD` 时为 `Response`），`Cache-Control: public, max-age=604800`。
+*   **错误**:
+    - 非法 `size`/`file_path`、上游 404、上游非 `image/*` → `404`（不命中上游 / 不透传内容）
+    - 上游不可达、超时、5xx → `502`（记 warning）
+*   **副作用**: 无。不读写 `api_cache`，因此不会污染 JAV 的 `jav:neg` 键空间。
+
+### `core.tmdb_image_client`
+
+*   `build_image_url(size, file_path) -> str | None`: 纯函数，唯一允许拼
+    `https://image.tmdb.org/t/p/...` 的地方；非法输入返回 `None`。
+*   `tmdb_image_client.stream(url) -> AsyncContextManager[httpx.Response]`: 流式打开上游，
+    连接超时 10s / 读超时 30s，出口走 `config.toml` 的 `[proxy]`，并二次校验 host
+    必须为 `image.tmdb.org`。
+*   生命周期：`api.main` 关闭时调用 `tmdb_image_client.close()` 释放连接池。
