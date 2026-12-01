@@ -97,6 +97,16 @@ class TestCandidateNumbers:
         candidates = candidate_numbers("259LUXU-1872")
         assert [c.number for c in candidates] == ["259LUXU-1872"]
 
+    @pytest.mark.parametrize("raw", ["1JJDA-071", "1ROE-460"])
+    def test_single_leading_digit_stripped(self, raw: str) -> None:
+        candidates = candidate_numbers(raw)
+        assert [c.query for c in candidates] == [raw, raw[1:]]
+
+    def test_tenmusume_kept_as_is(self) -> None:
+        """`10musume_032026_01` 归一化后不再有可剥离噪声，候选只有一个。"""
+        candidates = candidate_numbers("10musume_032026_01")
+        assert [c.number for c in candidates] == ["10MUSUME-032026-01"]
+
 
 class TestMatchItem:
     """严格匹配：模糊结果不能当成命中。"""

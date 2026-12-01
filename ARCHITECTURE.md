@@ -68,6 +68,10 @@
 - `GET /3/movie/{id}`: 获取电影详情，返回标准 TMDB 电影对象。
 这使得本项目可以直接作为自定义 TMDB API 代理供其他支持 TMDB 的应用使用。
 
+此外：
+- `GET /3/search/multi`: 走兜底路由；番号形态的 `query` 与 `search/movie` 同样接入 JAV 分支。
+- `GET /t/p/{size}/jav/{id}/{poster|backdrop}.jpg`: JAV 图片流式代理（见 §8）。
+
 ## 7. 扩展 MDC 刮削器
 若要添加 MDC 刮削能力：
 1. 在 `modules/scrapers/mdc.py` 中实现 `search` 和 `get_detail` 方法。
