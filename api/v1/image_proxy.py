@@ -28,6 +28,9 @@ _CACHE_HEADERS = {"Cache-Control": "public, max-age=604800"}
 
 async def serve_tmdb_image(size: str, file_path: str, request: Request) -> Any:
     """校验后流式转发 TMDB 官方图片；非法路径/上游 404 → 404，网络故障 → 502。"""
+    # SA 拼 URL 时把 TMDB 自带的 `/` 前导符与 `/t/p/{size}/` 叠加成 `//`，
+    # 这里去掉首尾斜杠后再交给 build_image_url；安全护栏（禁 `..`/`//`/协议注入）保持不变。
+    file_path = (file_path or "").strip("/")
     url = build_image_url(size, file_path)
     if url is None:
         logger.warning(f"拒绝非法 TMDB 图片路径: size={size} path={file_path}")

@@ -247,11 +247,43 @@ class TestForwardRoute:
         assert response.status_code == 404
         assert harness.image_client.calls == []
 
-    def test_absolute_path_injection_404(self, client, harness) -> None:
-        response = client.get("/t/p/w500//t/p/w500/abc.jpg")
+    def test_double_slash_same_as_single(self, client, harness) -> None:
+        """SA 把 TMDB 的 `/` 前导符与 `/t/p/{size}/` 叠成 `//`，必须与单斜杠等价。"""
+        response = client.get(f"/t/p/w500//{AVATAR_PATH}")
+
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "image/jpeg"
+        assert response.content == harness.image_client.body
+        # 归一化后的上游地址与单斜杠完全一致（不存在 `w500//` 这种路径）
+        assert harness.image_client.calls == [
+            f"https://image.tmdb.org/t/p/w500/{AVATAR_PATH}"
+        ]
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "/t/p/w500//..%2F..%2Fetc%2Fpasswd",
+            "/t/p/w500/http:%2F%2Fevil.com/x.jpg",
+            "/t/p/w500/a//b.jpg",  # 内部双斜杠：归一化只动首尾，内部仍拒绝
+            "/t/p/w999//x.jpg",  # size 白名单外
+        ],
+    )
+    def test_guardrails_still_reject_after_normalization(
+        self, client, harness, url: str
+    ) -> None:
+        """入口归一化不得放宽任何安全护栏——这些路径必须 404 且不触上游。"""
+        response = client.get(url)
 
         assert response.status_code == 404
         assert harness.image_client.calls == []
+
+    def test_leading_slash_stripped_cannot_change_host(self, client, harness) -> None:
+        """前导 `/` 归一化后只剩嵌套相对路径，host 仍写死 image.tmdb.org（不会变开放代理）。"""
+        client.get("/t/p/w500//t/p/w500/abc.jpg")
+
+        assert harness.image_client.calls == [
+            "https://image.tmdb.org/t/p/w500/t/p/w500/abc.jpg"
+        ]
 
     def test_upstream_404_maps_to_404_without_cache_write(
         self, client, harness
