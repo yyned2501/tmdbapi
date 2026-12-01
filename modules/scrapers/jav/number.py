@@ -1,6 +1,7 @@
 """JAV 番号形态判定、归一化与降级查询候选（纯函数，零 IO）。
 
-判定规则（spec §3.1）：`^[A-Za-z0-9][A-Za-z0-9_-]{2,40}$` 且含 ≥2 位数字。
+判定规则（spec §3.1 v4）：`^[A-Za-z0-9][A-Za-z0-9_-]{2,40}$` 且含 ≥2 位数字
+且**含 ≥1 个字母**（纯数字一律不是番号），并排除维基 QID 与年代写法。
 查询策略：**先原样查，失败再清洗重查**——`1START-548` 原样可命中，
 先洗成 `START-548` 反而可能查不到，顺序是正确性而不是优化。
 """
@@ -12,6 +13,11 @@ from typing import Iterable, List, Optional
 
 _NUMBER_SHAPE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{2,40}$")
 _DIGIT_RE = re.compile(r"\d")
+_LETTER_RE = re.compile(r"[A-Za-z]")
+# 维基数据 QID（`Q2079903`）：形似番号，实际是站内实体编号
+_QID_RE = re.compile(r"^Q\d+$", re.IGNORECASE)
+# 年代写法（`1780s`~`2000s`）：无字母已被上面的规则挡掉，这条是防御
+_DECADE_RE = re.compile(r"^\d{3,4}s$", re.IGNORECASE)
 
 # 尾缀噪声：发布组/画质/字幕标记，实测常见于整理后的文件名
 _TRAILING_NOISE_RE = re.compile(
@@ -42,11 +48,24 @@ def normalize(raw: str) -> str:
 
 
 def is_number_like(raw: str) -> bool:
-    """判断字符串是否具备番号形态（纯本地，不联网）。"""
+    """判断字符串是否具备番号形态（纯本地，不联网）。
+
+    v4 加严（spec §3.1 / §12.1）：JavBus 番号空间里有 `1917`、`2025` 这类
+    纯数字条目，若允许纯数字判定，《1917》会被严格相等匹配成 JAV。
+    因此纯数字、QID、年代写法一律不算番号。
+    """
     text = (raw or "").strip()
     if not _NUMBER_SHAPE_RE.match(text):
         return False
-    return len(_DIGIT_RE.findall(text)) >= 2
+    if len(_DIGIT_RE.findall(text)) < 2:
+        return False
+    if not _LETTER_RE.search(text):  # ③ 必须含字母：纯数字一律不是番号
+        return False
+    if _QID_RE.match(text):  # ④ 维基 QID
+        return False
+    if _DECADE_RE.match(text):  # ⑤ 年代写法（③已覆盖，保留作防御）
+        return False
+    return True
 
 
 def candidate_numbers(raw: str) -> List[NumberCandidate]:

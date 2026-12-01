@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
@@ -32,6 +33,13 @@ TMDB_SEARCH = {
     "results": [{"id": 1003596, "title": "复仇者联盟5", "adult": False}],
     "total_pages": 1,
     "total_results": 17,
+}
+# spec §12.3：`query=1917` 必须落到 TMDB 真电影《1917》（id=530915），不是 JavBus 的《1917 レズビアン…》
+TMDB_1917 = {
+    "page": 1,
+    "results": [{"id": 530915, "title": "1917", "adult": False}],
+    "total_pages": 1,
+    "total_results": 1,
 }
 TMDB_MOVIE = {"id": 1650345, "title": "指尖谋杀", "runtime": 98}
 JAV_TMDB_ID = 100_000_001
@@ -205,12 +213,15 @@ def harness(monkeypatch) -> Harness:
         meta=meta,
         id_map=idm,
         tmdb_calls=[],
-        settings=jav_settings_mod.jav_settings(),
+        # 测试必须自带开关，不能依赖 config/config.toml 的生产止血值（spec §12.5）
+        settings=replace(jav_settings_mod.jav_settings(), enabled=True),
     )
 
     async def fake_tmdb_get(endpoint: str, params=None, headers=None, **kwargs):
         state.tmdb_calls.append(endpoint)
         if endpoint.startswith("search/"):
+            if (params or {}).get("query") == "1917":
+                return dict(TMDB_1917)
             return dict(TMDB_SEARCH)
         if endpoint == "movie/199999999":
             request = httpx.Request("GET", "https://api.themoviedb.org/3/movie/199999999")
@@ -282,24 +293,60 @@ class TestSearchOrdering:
         assert response.json()["total_results"] == 17
         assert harness.meta.search_calls == []
 
-    def test_fuzzy_hit_falls_back_to_tmdb(self, client, harness) -> None:
-        """`2012` 会被判为番号形态，但 metatube 只回模糊结果 → 必须回退 TMDB。"""
-        harness.meta.results = [
-            {"number": "C-2012", "provider": "JavBus", "score": 1},
-            {"number": "AD-2012", "provider": "JavBus", "score": 1},
-        ]
-        response = client.get("/3/search/movie", params={"query": "2012"})
+    def test_pure_number_false_positive_returns_tmdb(self, client, harness) -> None:
+        """spec §12.3 核心：`1917` 即使 metatube 有编号恰为 `1917` 的 JAV，也必须走 TMDB。"""
+        harness.meta.results = [{"number": "1917", "provider": "JavBus", "score": 9}]
+        response = client.get("/3/search/movie", params={"query": "1917"})
+
+        assert response.status_code == 200
+        result = response.json()["results"][0]
+        assert result["id"] == 530915
+        assert result["adult"] is False
+        # 判据在本地就拦住，metatube 一次都不能调
+        assert harness.meta.search_calls == []
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "1917", "1984", "2001", "2046", "2025", "2012", "300", "1994", "2026",
+            "9-1-1", "009-1", "007", "10", "1780s", "2000s", "Q2079903",
+        ],
+    )
+    def test_pure_numbers_never_reach_metatube(self, client, harness, query: str) -> None:
+        """纯数字/年代/QID 判为非番号：即使 metatube 会假命中，也不许去查。"""
+        harness.meta.results = [{"number": query, "provider": "JavBus", "score": 9}]
+        response = client.get("/3/search/movie", params={"query": query})
+
+        assert response.status_code == 200
+        body = response.json()
+        assert body["total_results"] >= 1
+        assert body["results"][0]["adult"] is False
+        assert harness.meta.search_calls == []
+
+    def test_letters_with_fuzzy_hit_falls_back_to_tmdb(self, client, harness) -> None:
+        """`Adam-12` 有字母 → 算番号形态，但 metatube 只回 `IMBE-012` → 严格自证拒绝后回退 TMDB。"""
+        harness.meta.results = [{"number": "IMBE-012", "provider": "JavBus", "score": 1}]
+        response = client.get("/3/search/movie", params={"query": "Adam-12"})
 
         assert response.status_code == 200
         assert response.json()["total_results"] == 17
-        assert harness.meta.search_calls == ["2012"]
+        assert harness.meta.search_calls == ["Adam-12"]
+
+    def test_pure_number_not_treated_as_fc2(self, client, harness) -> None:
+        """裸数字 `4802496` 不得被当 FC2（只有 `FC2-4802496` 才允许降级为纯数字查询）。"""
+        harness.meta.results = [{"number": "MYWIFE-4802496", "provider": "MYWIFE", "score": 1}]
+        response = client.get("/3/search/movie", params={"query": "4802496"})
+
+        assert response.status_code == 200
+        assert response.json()["total_results"] == 17
+        assert harness.meta.search_calls == []
 
     def test_negative_cache_avoids_second_metatube_call(self, client, harness) -> None:
-        harness.meta.results = [{"number": "C-2012", "provider": "JavBus", "score": 1}]
-        client.get("/3/search/movie", params={"query": "2012"})
-        client.get("/3/search/movie", params={"query": "2012"})
+        harness.meta.results = [{"number": "IMBE-012", "provider": "JavBus", "score": 1}]
+        client.get("/3/search/movie", params={"query": "Adam-12"})
+        client.get("/3/search/movie", params={"query": "Adam-12"})
 
-        assert harness.meta.search_calls == ["2012"]
+        assert harness.meta.search_calls == ["Adam-12"]
 
     def test_enabled_false_behaves_like_before(self, client, harness, monkeypatch) -> None:
         _disable_jav(harness, monkeypatch)

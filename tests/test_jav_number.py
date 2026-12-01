@@ -11,15 +11,37 @@ from modules.scrapers.jav.number import (
 )
 
 
-class TestIsNumberLike:
-    """番号形态判定。"""
+# spec §3.1 / §12.3：实测会被 metatube 假命中的正常影视名（v3 判据下 21/26 假命中）
+FALSE_POSITIVES = [
+    "1917", "1984", "2001", "2046", "2025", "2012", "300", "1994", "2026",
+    "9-1-1", "009-1", "007", "10", "1780s", "1870s", "1880s", "1910s", "1940s", "2000s",
+    "Q2079903", "Q26858756", "Q2923718", "Q79422769",
+]
+# spec §12.3：真番号形态必须仍然通过判定
+TRUE_NUMBERS = [
+    "SSIS-001", "ABP-477", "AARM-335", "FFT-036", "START-548",
+    "259LUXU-1872", "200GANA-3318", "26ID-036", "ZUKO-070",
+    "1START-548", "1FFT-036", "10musume_032026_01", "FC2-4802496",
+]
 
-    @pytest.mark.parametrize(
-        "value",
-        ["SSIS-001", "ABP-477", "1FFT-036", "259LUXU-1872", "2012", "9-1-1", "300"],
-    )
+
+class TestIsNumberLike:
+    """番号形态判定（v4：纯数字一律不是番号）。"""
+
+    @pytest.mark.parametrize("value", TRUE_NUMBERS)
     def test_accepts_number_shaped(self, value: str) -> None:
         assert is_number_like(value) is True
+
+    @pytest.mark.parametrize("value", FALSE_POSITIVES)
+    def test_rejects_false_positives(self, value: str) -> None:
+        """纯数字 / 年代 / QID 必须判定为非番号，且不产生任何候选查询。"""
+        assert is_number_like(value) is False
+        assert candidate_numbers(value) == []
+
+    def test_pure_number_is_never_fc2(self) -> None:
+        """用户输入的纯数字（`4802496`）不得当 FC2 处理，必须走 TMDB。"""
+        assert is_number_like("4802496") is False
+        assert candidate_numbers("4802496") == []
 
     @pytest.mark.parametrize(
         "value",
@@ -27,6 +49,13 @@ class TestIsNumberLike:
     )
     def test_rejects_non_number_shaped(self, value: str) -> None:
         assert is_number_like(value) is False
+
+    def test_letters_but_fuzzy_hit_kept_as_number(self) -> None:
+        """`Adam-12` 有字母 → 形态上算番号，靠 `match_item` 严格自证拦住。"""
+        assert is_number_like("Adam-12") is True
+        items = [{"number": "IMBE-012", "provider": "JavBus", "score": 1}]
+        numbers = [c.number for c in candidate_numbers("Adam-12")]
+        assert match_item(items, numbers) is None
 
 
 class TestNormalize:
