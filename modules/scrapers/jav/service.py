@@ -63,6 +63,18 @@ async def _cache_write_negative(db: Any, number: str) -> None:
         )
 
 
+async def _cache_delete_negative(db: Any, numbers: List[str]) -> None:
+    """命中后清掉对应负缓存（含另一种写法），让「先失败后成功」能自动恢复。"""
+    for number in number_mod.negative_key_forms(numbers):
+        try:
+            await cache_service.delete(db, NEGATIVE_ENDPOINT, {"number": number})
+        except Exception as exc:
+            logger.warning(
+                f"清除 JAV 负缓存失败: number={number} "
+                f"type={type(exc).__name__} detail={sanitize_repr(exc)}"
+            )
+
+
 async def _search_upstream(
     db: Any, candidates: List[number_mod.NumberCandidate]
 ) -> Optional[Dict[str, Any]]:
@@ -94,6 +106,8 @@ async def _search_upstream(
         return None
 
     canonical = number_mod.normalize(str(matched.get("number") or numbers[0]))
+    # 命中即自愈：请求写法与 provider 写法的 jav:neg 都要删掉，否则 TTL 内仍被挡回官方 TMDB
+    await _cache_delete_negative(db, [*numbers, canonical])
     provider_id = matched.get("id")
     tmdb_id = await id_map.allocate(
         db,

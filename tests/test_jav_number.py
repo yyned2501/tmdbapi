@@ -7,6 +7,7 @@ from modules.scrapers.jav.number import (
     candidate_numbers,
     is_number_like,
     match_item,
+    negative_key_forms,
     normalize,
 )
 
@@ -182,3 +183,54 @@ class TestMatchItem:
         items = [{"number": "START-548", "provider": "FANZA", "score": 1}]
         numbers = [c.number for c in candidate_numbers("1START-548")]
         assert match_item(items, numbers) is not None
+
+
+class TestLooseMatch:
+    """去连字符查询（SA 把 `SSIS-002` 改写成 `SSIS002`）要能命中 provider 带连字符的番号。"""
+
+    def test_loose_hit_when_candidate_has_no_separator(self) -> None:
+        items = [{"number": "SSIS-002", "provider": "Metatube", "score": 1}]
+        assert match_item(items, ["SSIS002"]) is not None
+
+    def test_strict_hit_stays_highest_rank(self) -> None:
+        """严格命中必须压过宽松命中，哪怕对方 score 更高。"""
+        items = [
+            {"number": "SSIS-002", "provider": "FANZA", "score": 9.5},
+            {"number": "SSIS002", "provider": "JavBus", "score": 0},
+        ]
+        assert match_item(items, ["SSIS002"])["number"] == "SSIS002"
+
+    def test_loose_does_not_mismatch_different_digits(self) -> None:
+        items = [{"number": "SSIS-001", "provider": "Metatube", "score": 1}]
+        assert match_item(items, ["SSIS002"]) is None
+
+    def test_loose_disabled_for_hyphenated_candidate(self) -> None:
+        """候选本身带连字符时不开宽松匹配：`SSIS-002` 不会命中 `SSIS002`。"""
+        items = [{"number": "SSIS002", "provider": "Metatube", "score": 1}]
+        assert match_item(items, ["SSIS-002"]) is None
+
+    def test_fc2_branch_still_works(self) -> None:
+        items = [{"number": "MYWIFE-4802496", "provider": "MYWIFE", "score": 1}]
+        assert match_item(items, ["FC2-4802496"]) is not None
+
+    def test_fc2_ranked_below_loose(self) -> None:
+        """「严格 > 宽松 > FC2」顺序：宽松命中优先于 FC2 尾号。"""
+        items = [
+            {"number": "MYWIFE-4802496", "provider": "MYWIFE", "score": 9},
+            {"number": "FC2-4802496", "provider": "FANZA", "score": 0},
+        ]
+        assert match_item(items, ["FC24802496"])["provider"] == "FANZA"
+
+
+class TestNegativeKeyForms:
+    """命中后清负缓存要覆盖的键：当前写法 + 去分隔符写法。"""
+
+    def test_both_forms_for_each_number(self) -> None:
+        assert negative_key_forms(["SSIS-002"]) == {"SSIS-002", "SSIS002"}
+
+    def test_plain_form_kept(self) -> None:
+        assert negative_key_forms(["SSIS002"]) == {"SSIS002"}
+
+    def test_skips_empty_and_dedupes(self) -> None:
+        assert negative_key_forms(["", "SSIS-002", "SSIS-002"]) == {"SSIS-002", "SSIS002"}
+

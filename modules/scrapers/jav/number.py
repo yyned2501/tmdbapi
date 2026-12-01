@@ -120,6 +120,26 @@ def fc2_digits(numbers: Iterable[str]) -> set[str]:
     return digits
 
 
+def _loose(n: str) -> str:
+    """去掉连字符/下划线后的比较形式。"""
+    return re.sub(r"[-_]", "", n)
+
+
+def negative_key_forms(numbers: Iterable[str]) -> set[str]:
+    """命中后要清掉的负缓存番号形态：候选本身 + 去分隔符形式。
+
+    同一个作品在 `SSIS002` / `SSIS-002` 两种写法下各有一条 `jav:neg`，
+    只清当前写法会让另一种继续被挡回官方 TMDB，所以两种都清。
+    """
+    forms: set[str] = set()
+    for number in numbers:
+        if not number:
+            continue
+        forms.add(number)
+        forms.add(_loose(number))
+    return forms
+
+
 def _score_of(item: dict) -> float:
     try:
         return float(item.get("score") or 0)
@@ -132,10 +152,14 @@ def match_item(items: Iterable[dict], numbers: Iterable[str]) -> Optional[dict]:
 
     metatube 的搜索是模糊匹配（`2012` 会返回 `C-2012` 等无关结果），
     因此必须用 `number` 字段做严格比对，否则会把正常影视错归档成 JAV。
+    唯一放宽处：候选本身不含分隔符时，按去连字符形式兜底比较
+    （`SSIS002` ↔ metatube 返回的 `SSIS-002`），优先级低于严格命中。
     """
     wanted = {normalize(n) for n in numbers if n}
     if not wanted:
         return None
+    # 只有候选本身不含分隔符时才启用宽松匹配；正常 `SSIS-002` 查询行为不变
+    wanted_loose = {_loose(w) for w in wanted if "-" not in w}
     digits = fc2_digits(wanted)
 
     ranked: list[tuple[int, float, str, dict]] = []
@@ -147,9 +171,11 @@ def match_item(items: Iterable[dict], numbers: Iterable[str]) -> Optional[dict]:
             continue
         if normalized in wanted:
             rank = 0
+        elif wanted_loose and _loose(normalized) in wanted_loose:
+            rank = 1  # 宽松命中（`SSIS002` ↔ `SSIS-002`），排在同形之后
         elif any(normalized.endswith(f"-{d}") for d in digits):
             # FC2 命中时 provider 侧番号形如 `MYWIFE-4802496`
-            rank = 1
+            rank = 2
         else:
             continue
         ranked.append((rank, -_score_of(item), str(item.get("provider") or ""), item))
@@ -166,5 +192,6 @@ __all__ = [
     "fc2_digits",
     "is_number_like",
     "match_item",
+    "negative_key_forms",
     "normalize",
 ]
