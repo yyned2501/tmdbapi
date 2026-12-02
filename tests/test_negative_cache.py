@@ -191,31 +191,6 @@ class TestNegativeCache(unittest.TestCase):
             self.assertFalse(is_stale)
         asyncio.run(test())
 
-    def test_delete_uses_generated_key(self):
-        """delete 按 `_generate_key` 生成的键删行，并提交事务。"""
-        self.mock_db.execute.return_value = MagicMock(rowcount=1)
-
-        async def test():
-            deleted = await self.service.delete(
-                self.mock_db, "jav:neg", {"number": "SSIS002"},
-            )
-            self.assertTrue(deleted)
-            self.mock_db.commit.assert_called_once()
-            stmt = self.mock_db.execute.call_args.args[0]
-            expected = self.service._generate_key("jav:neg", {"number": "SSIS002"})
-            self.assertIn(expected, stmt.compile().params.values())
-        asyncio.run(test())
-
-    def test_delete_missing_row_returns_false(self):
-        """没有对应行时 delete 返回 False，不抛异常。"""
-        self.mock_db.execute.return_value = MagicMock(rowcount=0)
-
-        async def test():
-            self.assertFalse(
-                await self.service.delete(self.mock_db, "jav:neg", {"number": "NOPE002"})
-            )
-        asyncio.run(test())
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,13 +4,12 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from sqlalchemy import text
 
+from api.v1.image_proxy import router as image_router
 from api.v1.media import router as media_router
-from api.v1.jav_proxy import router as jav_image_router
 from api.v1.tmdb_proxy import router as tmdb_router
 from core import config
 from core.database import Base, engine, ensure_database_ready, async_session_factory
 from core.logger import logger
-from modules.jav import models as jav_models  # noqa: F401  注册 JAV 映射表模型
 from utils.sanitize import sanitize_repr
 
 async def cache_cleanup_loop():
@@ -89,14 +88,9 @@ async def lifespan(app: FastAPI):
     await tmdb_client.close()
     logger.info("TMDB Client 已关闭")
 
-    from modules.scrapers.jav.metatube_client import metatube_client
-    await metatube_client.close()
-    logger.info("MetaTube Client 已关闭")
-
     from core.tmdb_image_client import tmdb_image_client
     await tmdb_image_client.close()
     logger.info("TMDB 图片转发 Client 已关闭")
-
 
 app = FastAPI(
     title="TMDB API 媒体元数据管理后端",
@@ -108,7 +102,7 @@ app = FastAPI(
 # 注册路由
 app.include_router(media_router, prefix="/api/v1")
 app.include_router(tmdb_router)  # 兼容 TMDB 的 /3 前缀路由
-app.include_router(jav_image_router)  # JAV 图片流式转发 /t/p/...
+app.include_router(image_router)  # /t/p/{size}/{file_path} 图片转发（SA image_domain）
 
 
 @app.get("/")

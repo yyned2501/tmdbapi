@@ -81,15 +81,11 @@
 
 ---
 
-## 4. 图片路由 (`api.v1.jav_proxy` + `api.v1.image_proxy`)
+## 4. 图片路由 (`api.v1.image_proxy`)
 
-SA（Symedia）的 `tmdb_image_domain` 指向本服务后，图片请求全部落到同一路由
-`GET|HEAD /t/p/{size}/{file_path}`，由 `api/v1/jav_proxy.serve_jav_image` 按前缀分流：
-
-| `file_path` | 分支 | 上游 |
-|---|---|---|
-| 以 `jav/` 开头 | `api/v1/jav_proxy`（JAV 海报，见 `docs/jav_module.md`） | metatube-server |
-| 其余 | `api/v1/image_proxy.serve_tmdb_image` | `https://image.tmdb.org/t/p/{size}/{file_path}` |
+SA（Symedia）的 `tmdb_image_domain` 指向本服务后，图片请求全部落到
+`GET|HEAD /t/p/{size}/{file_path}`，由 `api/v1/image_proxy.serve_tmdb_image`
+流式转发到 `https://image.tmdb.org/t/p/{size}/{file_path}`。
 
 ### `serve_tmdb_image(size: str, file_path: str, request: Request) -> Response`
 
@@ -105,7 +101,7 @@ SA（Symedia）的 `tmdb_image_domain` 指向本服务后，图片请求全部�
 *   **错误**:
     - 非法 `size`/`file_path`、上游 404、上游非 `image/*` → `404`（不命中上游 / 不透传内容）
     - 上游不可达、超时、5xx → `502`（记 warning）
-*   **副作用**: 无。不读写 `api_cache`，因此不会污染 JAV 的 `jav:neg` 键空间。
+*   **副作用**: 无。不读写 `api_cache`。
 
 ### `core.tmdb_image_client`
 

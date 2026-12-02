@@ -69,9 +69,7 @@
 这使得本项目可以直接作为自定义 TMDB API 代理供其他支持 TMDB 的应用使用。
 
 此外：
-- `GET /3/search/multi`: 走兜底路由；番号形态的 `query` 与 `search/movie` 同样接入 JAV 分支。
-- `GET /t/p/{size}/jav/{id}/{poster|backdrop}.jpg`: JAV 图片流式代理（见 §8）。
-- `GET /t/p/{size}/{file_path}`: 普通 TMDB 图片兜底代理（非 `jav/` 前缀）→ `https://image.tmdb.org/t/p/{size}/{file_path}`，见 §8.5。
+- `GET /t/p/{size}/{file_path}`: 普通 TMDB 图片兜底代理 → `https://image.tmdb.org/t/p/{size}/{file_path}`，见 §8。
 
 ## 7. 扩展 MDC 刮削器
 若要添加 MDC 刮削能力：
@@ -79,77 +77,27 @@
 2. 在 `modules/scrapers/__init__.py` 的 `SCRAPERS` 字典中注册。
 3. 业务逻辑和 API 路由将自动支持 `scraper=mdc` 参数。
 
-## 8. JAV 番号接入（`modules/scrapers/jav/` + `modules/jav/`）
+## 8. 普通 TMDB 图片转发（`api/v1/image_proxy.py` + `core/tmdb_image_client.py`）
 
-番号作品在官方 TMDB 里要么查不到、要么被错误归档成普通电影，因此 `/3` 入口增加一处
-**番号形态前置分流**；分流失败一律回退官方 TMDB，③ 分支逻辑不变。
-
-### 8.1 引用拓扑
+SA 的 `tmdb_image_domain` 指向本服务后，海报请求全部落到同一条路由，必须原样流式转发，
+否则正常影视海报全部 404。
 
 ```
-api/v1/tmdb_proxy.py:_proxy_request
-  └─ _try_jav_result(endpoint, request, db)        ← 唯一侵入点
-       ├─ search/movie | search/multi  → modules.scrapers.jav.service.search
-       └─ movie/{id}                   → modules.scrapers.jav.service.detail
-            ├─ modules.scrapers.jav.number      (纯函数：形态判定/归一化/候选/命中)
-            ├─ modules.media.cache_service      (复用：正缓存 + 负缓存)
-            ├─ core.single_flight               (复用：tmdb_single_flight)
-            ├─ modules.scrapers.jav.id_map      → modules/jav/models.py (jav_prefix/jav_number)
-            ├─ modules.scrapers.jav.metatube_client → metatube-server:20001
-            └─ modules.scrapers.jav.payload     (metatube → TMDB schema)
-
-api/v1/jav_proxy.py: /t/p/{size}/{path}
-  ├─ 非 jav/ 前缀 → api/v1/image_proxy.serve_tmdb_image
-  │    └─ core/tmdb_image_client（白名单校验 + 流式转发 image.tmdb.org，出口走 [proxy]）
-  └─ jav/ 前缀 → id_map.get_by_tmdb_id → metatube_client.stream_image（流式转发，不 302）
+GET|HEAD /t/p/{size}/{file_path}
+  └─ image_proxy.serve_tmdb_image → core/tmdb_image_client.stream
+       → https://image.tmdb.org/t/p/{size}/{file_path}
 ```
 
-### 8.2 决策顺序
-
-```
-① 番号形态判定（本地正则，非番号 → 直接 ③，零开销）
-   └─ 番号 → ② metatube（超时 search_timeout_seconds）
-              ├─ 命中 → JAV 结果
-              └─ 未命中/超时/5xx → ③ 官方 TMDB
-```
-
-- 番号形态的 query **不得**被 TMDB 负缓存直接拦成 404：JAV 分支先于 TMDB 缓存判断执行。
-- metatube 网络故障不写 JAV 负缓存，只有「明确查不到」才写（`jav:neg`）。
-- `[jav] enabled=false` 时该分支第一步返回 `None`，全链路与未接入时一致。
-
-### 8.3 id 分配
-
-SA 的 `moviecache` / `tvcache` 是单列主键（rowid 别名），只接受整数，番号不能直接当 id。
-`jav_prefix` / `jav_number` 两张表把番号映射到从 `id_segment_start`（默认 1e8）起、
-每前缀一块 `id_segment_size`（默认 1e6）的整数号段，`SSIS-001 → 100000001`。
-
-### 8.4 配置与文档
-
-- 配置：`config/default.toml` 的 `[jav]` 段（同步 `config/config.example.toml`）
-- 模块文档：`docs/jav_module.md`
-- 建表脚本（幂等，可选，启动时 `create_all` 亦会建）：`scripts/create_jav_tables.py`
-
-### 8.5 普通 TMDB 图片兜底转发（`api/v1/image_proxy.py` + `core/tmdb_image_client.py`）
-
-SA 的 `tmdb_image_domain` 一旦指向本服务，同一路由下既有 JAV 海报（`jav/...`）也有普通
-TMDB 海报（`yTapYDvTQgxKUdilCYXRrGfpofj.jpg`），后者必须原样转发，否则正常影视海报全 404。
-
-```
-GET /t/p/{size}/{file_path}
-  ├─ file_path 以 jav/ 开头 → 8.1 的 metatube 分支（逻辑不变）
-  └─ 其余 → image_proxy.serve_tmdb_image → core/tmdb_image_client.stream
-             → https://image.tmdb.org/t/p/{size}/{file_path}
-```
-
-安全边界（这是「不做成开放代理」的硬约束）：
+安全边界（「不做成开放代理」的硬约束）：
 
 - `size` 白名单：`w45 w92 w154 w185 w300 w342 w500 w780 w1280 h632 original`，其余 404
 - `file_path` 必须匹配 `^[A-Za-z0-9_\-/]+\.[A-Za-z]{2,5}$`，且显式拒绝 `..`、`//`、`\`、
   `:`、`@`、`?`、`#`、`%`、以 `/` 开头、以 `http` 开头、超长
+- 入口先 `strip("/")` 归一化：SA 用 `{image_domain}/t/p/{size}{poster_path}` 拼地址，TMDB 的
+  `poster_path` 自带前导 `/`，叠加成 `//`；归一化只去掉首尾斜杠，内部 `//`、`..` 仍被拒
 - host 写死 `image.tmdb.org`，客户端只接受「已拼好的 URL」并二次校验 host，用户输入不可能成为 host
 - 上游非 `image/*` 的 `Content-Type` 一律拒绝（404），防止被当通用下载器
 - 不透传任何客户端 header（含 `Authorization`）
 - 超时：连接 10s / 读 30s；不可达或上游 5xx → 502 并记 warning；上游 404 → 404
-- 不读写 `api_cache`：图片走流式转发，任何结果都不进 JAV 的 `jav:neg` 键空间
-- 出口走 `config.toml` 的 `[proxy]`（与 TMDB API 同源）；内网 metatube 图片走
-  `metatube_client`，两套客户端互不共用，内网请求不会走外网代理
+- 不读写 `api_cache`：图片流式转发，任何结果都不进缓存表
+- 出口走 `config.toml` 的 `[proxy]`（与 TMDB API 同源）

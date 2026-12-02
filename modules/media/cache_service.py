@@ -1,4 +1,3 @@
-from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -191,17 +190,6 @@ class CacheService:
         await db.commit()
         logger.info(f"负缓存已写入: endpoint={endpoint} ttl_hours={negative_ttl}")
         return True
-
-    async def delete(self, db: AsyncSession, endpoint: str, params: Dict[str, Any]) -> bool:
-        """删除指定缓存键（正/负缓存通用），返回是否真的删掉了行。
-
-        用于「先失败后成功」的自愈：上游一旦命中，旧的负缓存必须失效，
-        否则 1 小时 TTL 内所有后续请求都会被挡回去。
-        """
-        cache_key = self._generate_key(endpoint, params)
-        result = await db.execute(delete(APICache).where(APICache.cache_key == cache_key))
-        await db.commit()
-        return bool(getattr(result, "rowcount", 0))
 
     async def set(self, db: AsyncSession, endpoint: str, params: Dict[str, Any], data: Any) -> bool:
         """设置缓存"""

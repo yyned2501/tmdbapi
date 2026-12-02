@@ -2,8 +2,7 @@
 
 为什么需要这一层：
 - SA（Symedia）的 `tmdb_image_domain` 指向本服务后，`/t/p/{size}/{file_path}` 里既有
-  自建 JAV 海报（`jav/...`，走 metatube），也有普通 TMDB 海报
-  （`yTapYDvTQgxKUdilCYXRrGfpofj.jpg`）。前者由 `api/v1/jav_proxy.py` 处理，
+  例如 `yTapYDvTQgxKUdilCYXRrGfpofj.jpg`，由 `api/v1/image_proxy.py` 处理，
   后者必须在这里转发，否则切域名后所有正常海报 404。
 - 安全：只允许「白名单尺寸 + 严格文件路径 + 固定 host」拼接，**任何用户输入都不得
   成为完整 URL 或 host**，防止本服务被当成开放代理/通用下载器。
@@ -87,7 +86,7 @@ class TmdbImageClient:
     """image.tmdb.org 的流式客户端（复用连接池，不整块读内存）。
 
     本客户端只请求公网 image.tmdb.org；内网 metatube 图片由
-    `modules.scrapers.jav.metatube_client` 负责，两者互不共用客户端，因此内网请求
+    其他上游客户端负责，两者互不共用客户端，因此内网请求
     不会被这里的外网代理配置带偏。
     """
 

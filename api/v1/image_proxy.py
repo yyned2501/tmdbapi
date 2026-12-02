@@ -1,4 +1,4 @@
-"""TMDB 官方图片兜底代理：`/t/p/{size}/{file_path}` 中**非** `jav/` 的部分。
+"""TMDB 官方图片转发：`GET|HEAD /t/p/{size}/{file_path}`。
 
 背景：SA 把 `tmdb_image_domain` 指向本服务后，普通电影/剧集海报（如
 `/t/p/w500/yTapYDvTQgxKUdilCYXRrGfpofj.jpg`）也落到这条路由上，必须流式转发到
@@ -14,18 +14,21 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
 from core.logger import logger
 from core.tmdb_image_client import build_image_url, tmdb_image_client
 from utils.sanitize import sanitize_repr
 
-__all__ = ["serve_tmdb_image"]
+router = APIRouter()
+
+__all__ = ["router", "serve_tmdb_image"]
 
 _CACHE_HEADERS = {"Cache-Control": "public, max-age=604800"}
 
 
+@router.api_route("/t/p/{size}/{file_path:path}", methods=["GET", "HEAD"])
 async def serve_tmdb_image(size: str, file_path: str, request: Request) -> Any:
     """校验后流式转发 TMDB 官方图片；非法路径/上游 404 → 404，网络故障 → 502。"""
     # SA 拼 URL 时把 TMDB 自带的 `/` 前导符与 `/t/p/{size}/` 叠加成 `//`，

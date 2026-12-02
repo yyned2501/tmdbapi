@@ -2,9 +2,8 @@
 
 覆盖：
 - 普通海报路径 → 200 `image/jpeg`，转发到 image.tmdb.org（打桩，不真连外网）
-- JAV 命名空间仍走 metatube 分支（未被破坏）
 - 尺寸白名单 / 路径注入 / 绝对路径 → 404 且不命中上游
-- 上游 404 → 404，且不写任何缓存（尤其不污染 JAV 键空间）
+- 上游 404 → 404，且不写任何缓存
 - 上游非 image/* → 拒绝
 - 上游不可达 → 502
 - HEAD → 200 且无 body，但仍回 Content-Length
@@ -20,15 +19,11 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from api.v1 import image_proxy, jav_proxy
-from api.v1.jav_proxy import router as jav_image_router
-from core.database import get_session
+from api.v1 import image_proxy
+from api.v1.image_proxy import router as image_router
 from core.tmdb_image_client import build_image_url
-from modules.scrapers.jav import id_map as jav_id_map
-from modules.scrapers.jav import settings as jav_settings_mod
 
 AVATAR_PATH = "yTapYDvTQgxKUdilCYXRrGfpofj.jpg"
-JAV_TMDB_ID = 101_000_477
 
 
 class FakeUpstream:
@@ -61,29 +56,6 @@ class FakeImageClient:
         yield FakeUpstream(self.status_code, self.content_type, self.body)
 
 
-class FakeJavUpstream:
-    """假 metatube 图片响应。"""
-
-    def __init__(self) -> None:
-        self.status_code = 200
-        self.headers = {"content-type": "image/jpeg"}
-
-    async def aiter_bytes(self):
-        yield b"jav-jpeg-bytes"
-
-
-class FakeMetaTube:
-    def __init__(self) -> None:
-        self.image_calls: List[tuple] = []
-
-    @asynccontextmanager
-    async def stream_image(
-        self, kind: str, provider: str, provider_id: str, cover_url: str
-    ):
-        self.image_calls.append((kind, provider, provider_id, cover_url))
-        yield FakeJavUpstream()
-
-
 class Harness(SimpleNamespace):
     """测试夹具容器。"""
 
@@ -91,37 +63,14 @@ class Harness(SimpleNamespace):
 @pytest.fixture()
 def harness(monkeypatch) -> Harness:
     image_client = FakeImageClient()
-    meta = FakeMetaTube()
-    jav_row = SimpleNamespace(
-        number="ABP-477",
-        tmdb_id=JAV_TMDB_ID,
-        provider="FANZA",
-        provider_id="abp00477",
-        cover_url="https://pics.dmm.co.jp/x/abp00477pl.jpg",
-    )
-
-    async def fake_get_by_tmdb_id(db, tmdb_id: int):
-        return jav_row if tmdb_id == JAV_TMDB_ID else None
 
     def fake_cache_set(*args, **kwargs):
         raise AssertionError("图片转发不允许写 api_cache")
 
-    state = Harness(image_client=image_client, meta=meta, cache_writes=[])
-
-    # 先取一份原始配置快照，再打桩，避免 lambda 递归调用自身（测试必须自带开关，
-    # 不能依赖 config/config.toml 的生产值）
-    jav_settings_snapshot = jav_settings_mod.jav_settings().__dict__.copy()
-    jav_settings_snapshot["enabled"] = True
+    state = Harness(image_client=image_client, cache_writes=[])
 
     monkeypatch.setattr(image_proxy, "tmdb_image_client", image_client)
-    monkeypatch.setattr(jav_proxy, "metatube_client", meta)
-    monkeypatch.setattr(jav_id_map, "get_by_tmdb_id", fake_get_by_tmdb_id)
-    monkeypatch.setattr(
-        jav_settings_mod,
-        "jav_settings",
-        lambda: SimpleNamespace(**jav_settings_snapshot),
-    )
-    # 兜底：任何路径都不许写缓存（含 JAV 的 `jav:neg` 键空间）
+    # 兜底：任何路径都不许写缓存
     from modules.media.cache_service import cache_service
 
     monkeypatch.setattr(cache_service, "set", fake_cache_set)
@@ -132,8 +81,7 @@ def harness(monkeypatch) -> Harness:
 @pytest.fixture()
 def client(harness: Harness) -> TestClient:
     app = FastAPI()
-    app.include_router(jav_image_router)
-    app.dependency_overrides[get_session] = lambda: None
+    app.include_router(image_router)
     return TestClient(app)
 
 
@@ -203,7 +151,7 @@ class TestUrlBuilder:
 
 
 class TestForwardRoute:
-    """非 jav/ 路径 → image.tmdb.org 流式转发。"""
+    """普通海报路径 → image.tmdb.org 流式转发。"""
 
     def test_poster_forwarded(self, client, harness) -> None:
         response = client.get(f"/t/p/w500/{AVATAR_PATH}")
@@ -215,8 +163,6 @@ class TestForwardRoute:
         assert harness.image_client.calls == [
             f"https://image.tmdb.org/t/p/w500/{AVATAR_PATH}"
         ]
-        # 没走 metatube
-        assert harness.meta.image_calls == []
 
     def test_original_size_forwarded(self, client, harness) -> None:
         response = client.get("/t/p/original/abc123.png")
@@ -324,22 +270,3 @@ class TestForwardRoute:
             f"https://image.tmdb.org/t/p/w500/{AVATAR_PATH}"
         ]
 
-
-class TestJavBranchIntact:
-    """`jav/` 命名空间不受影响，仍走 metatube。"""
-
-    def test_jav_poster_still_streamed(self, client, harness) -> None:
-        response = client.get(f"/t/p/original/jav/{JAV_TMDB_ID}/poster.jpg")
-
-        assert response.status_code == 200
-        assert response.content == b"jav-jpeg-bytes"
-        assert harness.meta.image_calls[0][0] == "poster"
-        # 完全没碰 TMDB 图片转发
-        assert harness.image_client.calls == []
-
-    def test_jav_backdrop_still_streamed(self, client, harness) -> None:
-        response = client.get(f"/t/p/w500/jav/{JAV_TMDB_ID}/backdrop.jpg")
-
-        assert response.status_code == 200
-        assert harness.meta.image_calls[0][0] == "backdrop"
-        assert harness.image_client.calls == []

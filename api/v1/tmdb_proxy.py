@@ -16,7 +16,6 @@ from core.logger import logger
 from core.single_flight import tmdb_single_flight
 from core.tmdb_client import tmdb_client
 from modules.media.cache_service import NEGATIVE_PLACEHOLDER, cache_service
-from modules.scrapers.jav import service as jav_service
 from utils.sanitize import sanitize_params, sanitize_repr
 
 router = APIRouter(prefix="/3")
@@ -149,39 +148,6 @@ async def _fetch_tmdb_data(
         raise
 
 
-async def _try_jav_result(
-    endpoint: str,
-    request: Request,
-    db: AsyncSession,
-) -> Optional[Dict[str, Any]]:
-    """番号形态请求分流到本地 metatube；返回 None 表示继续走官方 TMDB。
-
-    只覆盖两类入口（spec §3.0 / §3.4）：
-    - `search/movie`、`search/multi`：番号形态的 query
-    - `movie/{id}`：映射表整数 id，或番号形态的调试 id
-    其余端点一律返回 None，保证 ③ 分支行为与改动前一致。
-    """
-    if not jav_service.enabled():
-        return None
-
-    parts = [part for part in endpoint.split("/") if part]
-    try:
-        if len(parts) == 2 and parts[0] == "search" and parts[1] in ("movie", "multi"):
-            query = request.query_params.get("query")
-            if not query:
-                return None
-            return await jav_service.search(db, query)
-
-        if len(parts) == 2 and parts[0] == "movie":
-            return await jav_service.detail(db, parts[1])
-    except Exception as exc:
-        logger.warning(
-            f"JAV 分支异常，回退官方 TMDB: endpoint={endpoint} "
-            f"type={type(exc).__name__} detail={sanitize_repr(exc)}"
-        )
-    return None
-
-
 async def _proxy_request(
     endpoint: str,
     request: Request,
@@ -189,11 +155,11 @@ async def _proxy_request(
     background_tasks: BackgroundTasks,
 ):
     """处理 TMDB 代理请求，并对数据库与代理异常做自愈降级。"""
-    # JAV 番号前置分流（spec §3.0）：判定为纯本地正则，非番号形态零额外开销；
-    # 开关关闭或任何失败都返回 None，请求继续走原有官方 TMDB 链路。
-    jav_payload = await _try_jav_result(endpoint, request, db)
-    if jav_payload is not None:
-        return jav_payload
+    # 防护：拒绝路径中包含 None 字样的无效请求，避免将上游客户端 bug 转发到 TMDB
+    if "None" in endpoint.split("/"):
+        logger.warning(f"代理请求路径包含无效的 'None' 字段，已拒绝: endpoint={endpoint}")
+        raise HTTPException(status_code=400, detail="Invalid request path")
+
     auth_header = request.headers.get("Authorization")
     headers = {"Authorization": auth_header} if auth_header else None
     request_query_params = dict(request.query_params)
